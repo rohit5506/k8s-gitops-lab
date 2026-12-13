@@ -1,0 +1,16 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: prod-lab
+servers: 1
+agents: 2
+kubeAPI:
+  host: "127.0.0.1"
+  hostIP: "127.0.0.1"
+ports:
+  - port: 8080:80
+    nodeFilters:
+      - loadbalancer
+  - port: 8443:443
+    nodeFilters:
+      - loadbalancer
