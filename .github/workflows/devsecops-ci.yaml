@@ -1,0 +1,149 @@
+name: DevSecOps CI/CD Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+  security-events: write
+
+env:
+  IMAGE_NAME: demo-api
+
+jobs:
+  secrets-scan:
+    name: Secrets Scan (Gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo" \
+            ghcr.io/gitleaks/gitleaks:latest detect \
+            --source=/repo --verbose --redact
+
+  sast-scan:
+    name: SAST Scan (Semgrep)
+    needs: secrets-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Semgrep on apps/demo-api
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/src" \
+            semgrep/semgrep:latest semgrep scan \
+            --config p/python \
+            --config p/owasp-top-ten \
+            --severity ERROR \
+            --error \
+            /src/apps/demo-api
+
+  iac-scan:
+    name: IaC Scan (Checkov)
+    needs: sast-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run Checkov on k8s/ and terraform/
+        run: |
+          ARGS="-d /tf/k8s --framework kubernetes --compact"
+          if [ -d "${{ github.workspace }}/terraform" ]; then
+            ARGS="${ARGS} -d /tf/terraform --framework terraform"
+          fi
+          docker run --rm -v "${{ github.workspace }}:/tf" \
+            ghcr.io/bridgecrewio/checkov:latest ${ARGS}
+
+  build-scan-sbom:
+    name: Build, Trivy Scan & SBOM
+    needs: iac-scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build demo-api image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./apps/demo-api
+          load: true
+          tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+      - name: Scan image with Trivy (CRITICAL, HIGH)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH
+
+      - name: Generate CycloneDX SBOM with Syft
+        uses: anchore/sbom-action@v0.17.2
+        with:
+          image: ${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: cyclonedx-json
+          output-file: demo-api-sbom.cdx.json
+
+      - name: Upload CycloneDX SBOM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-api-sbom-${{ github.sha }}
+          path: demo-api-sbom.cdx.json
+
+  push-and-sign:
+    name: Push to GHCR & Keyless Cosign Sign
+    needs: build-scan-sbom
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Normalize lowercase GHCR owner
+        id: meta
+        run: |
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=ghcr.io/${OWNER}/${{ env.IMAGE_NAME }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push immutable image to GHCR
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: ./apps/demo-api
+          push: true
+          tags: ${{ steps.meta.outputs.image }}:${{ github.sha }}
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@v3
+
+      - name: Keyless sign image digest with Cosign (OIDC)
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes "${{ steps.meta.outputs.image }}@${{ steps.push.outputs.digest }}"
