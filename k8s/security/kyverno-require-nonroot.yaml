@@ -1,0 +1,38 @@
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedValidatingPolicy
+metadata:
+  name: require-nonroot-demo-api
+  namespace: demo-api
+  annotations:
+    policies.kyverno.io/title: Require Non-Root Containers (demo-api)
+    policies.kyverno.io/category: Pod Security Standards (Restricted)
+    policies.kyverno.io/severity: high
+    policies.kyverno.io/description: >-
+      Requires pods in the demo-api namespace to run as non-root with
+      privilege escalation disabled and all capabilities dropped.
+spec:
+  validationActions:
+    - Deny
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - message: >-
+        Running as root is forbidden in namespace 'demo-api'. Set
+        spec.securityContext.runAsNonRoot=true and container securityContext
+        allowPrivilegeEscalation=false with capabilities.drop=["ALL"].
+      expression: >-
+        has(object.spec.securityContext) &&
+        has(object.spec.securityContext.runAsNonRoot) &&
+        object.spec.securityContext.runAsNonRoot == true &&
+        object.spec.containers.all(c,
+          has(c.securityContext) &&
+          has(c.securityContext.allowPrivilegeEscalation) &&
+          c.securityContext.allowPrivilegeEscalation == false &&
+          has(c.securityContext.capabilities) &&
+          has(c.securityContext.capabilities.drop) &&
+          ("ALL" in c.securityContext.capabilities.drop)
+        )

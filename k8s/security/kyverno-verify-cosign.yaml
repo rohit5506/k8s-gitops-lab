@@ -1,0 +1,38 @@
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedImageValidatingPolicy
+metadata:
+  name: verify-demo-api-cosign
+  namespace: demo-api
+  annotations:
+    policies.kyverno.io/title: Verify Cosign Keyless Signature (demo-api)
+    policies.kyverno.io/category: Software Supply Chain Security
+    policies.kyverno.io/severity: critical
+    policies.kyverno.io/description: >-
+      Verifies that every container image deployed in the demo-api namespace
+      was signed keyless via GitHub Actions OIDC from rohit5506/k8s-gitops-lab.
+spec:
+  validationActions:
+    - Deny
+  webhookConfiguration:
+    timeoutSeconds: 30
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  matchImageReferences:
+    - glob: "*"
+  attestors:
+    - name: github_actions
+      cosign:
+        keyless:
+          identities:
+            - issuer: "https://token.actions.githubusercontent.com"
+              subject: "https://github.com/rohit5506/k8s-gitops-lab/.github/workflows/devsecops-ci.yaml@refs/heads/main"
+        ctlog:
+          url: "https://rekor.sigstore.dev"
+  validations:
+    - message: "Container image must be signed keyless via GitHub Actions OIDC (rohit5506/k8s-gitops-lab)."
+      expression: >-
+        images.containers.map(image, verifyImageSignatures(image, [attestors.github_actions])).all(e, e > 0)
