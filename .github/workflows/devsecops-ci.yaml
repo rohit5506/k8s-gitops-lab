@@ -84,27 +84,30 @@ jobs:
           load: true
           tags: ${{ env.IMAGE_NAME }}:${{ github.sha }}
 
+      - name: Export image tarball for Trivy & Syft
+        run: |
+          docker save "${{ env.IMAGE_NAME }}:${{ github.sha }}" -o /tmp/demo-api.tar
+
       - name: Scan image with Trivy (CRITICAL, HIGH)
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: ${{ env.IMAGE_NAME }}:${{ github.sha }}
-          format: table
-          exit-code: "1"
-          ignore-unfixed: true
-          severity: CRITICAL,HIGH
+        run: |
+          docker run --rm -v /tmp/demo-api.tar:/image.tar:ro \
+            aquasec/trivy:latest image \
+            --input /image.tar \
+            --severity CRITICAL,HIGH \
+            --ignore-unfixed \
+            --exit-code 1
 
       - name: Generate CycloneDX SBOM with Syft
-        uses: anchore/sbom-action@v0.17.2
-        with:
-          image: ${{ env.IMAGE_NAME }}:${{ github.sha }}
-          format: cyclonedx-json
-          output-file: demo-api-sbom.cdx.json
+        run: |
+          docker run --rm -v /tmp:/work \
+            anchore/syft:latest /work/demo-api.tar \
+            -o cyclonedx-json=/work/demo-api-sbom.cdx.json
 
       - name: Upload CycloneDX SBOM artifact
         uses: actions/upload-artifact@v4
         with:
           name: demo-api-sbom-${{ github.sha }}
-          path: demo-api-sbom.cdx.json
+          path: /tmp/demo-api-sbom.cdx.json
 
   push-and-sign:
     name: Push to GHCR & Keyless Cosign Sign
